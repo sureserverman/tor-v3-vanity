@@ -19,16 +19,23 @@ path = "src/main.rs"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-anyhow = "1"
+# Floor at 1.0.103 for RUSTSEC-2026-0190 (unsound).
+anyhow = "1.0.103"
 base32 = "0.4"
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5"
 # Raw ed25519 group/scalar ops for the incremental algo: Tor uses the stored
 # scalar un-clamped, so the address is derived as scalar·B directly (not via
 # ed25519-dalek, which clamps).
+# NOTE: curve25519-dalek 2.x / ed25519-dalek 1.0.0-pre.4 still carry
+# RUSTSEC-2024-0344, RUSTSEC-2026-0620, RUSTSEC-2022-0093. Fixing them needs
+# a major dalek stack bump (ed25519-dalek ≥2, curve25519-dalek ≥5.1) — deferred
+# as a product decision; see the advisory-fix PR notes.
 curve25519-dalek = "2"
 ed25519-dalek = "1.0.0-pre.4"
-rand = "0.8"
+# Floor at 0.8.6 for RUSTSEC-2026-0097 (unsound). rand 0.7.3 remains via
+# ed25519-dalek 1.0.0-pre.4 until that crate is upgraded.
+rand = "0.8.6"
 rustacuda = "0.1.2"
 sha3 = "0.10"
 tor-v3-vanity-core = { version = "0.1.0", path = "./core" }
