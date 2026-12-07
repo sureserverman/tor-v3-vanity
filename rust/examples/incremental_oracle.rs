@@ -8,8 +8,8 @@
 //!
 //! IMPORTANT correctness note this oracle established: Tor (via ed25519-donna,
 //! same as mkp224o relies on) uses the stored 32-byte scalar **raw / un-clamped**.
-//! `ed25519-dalek`'s ExpandedSecretKey→PublicKey instead *clamps* the bits, so it
-//! is NOT a faithful model here and must not be used for the incremental path.
+//! `ed25519-dalek`'s SigningKey expansion instead *clamps* the bits, so it is NOT
+//! a faithful model here and must not be used for the incremental path.
 //! Everything below therefore uses raw curve25519-dalek group ops and hand-rolled
 //! RFC8032 signing to mirror what Tor actually does with the on-disk key.
 //!
@@ -56,7 +56,7 @@ fn pubkey_to_onion(pubkey: &[u8; 32]) -> String {
 /// donna does with the stored expanded key (no clamping). Returns (R||S).
 fn raw_sign(a: &Scalar, nonce: &[u8; 32], a_pub: &[u8; 32], msg: &[u8]) -> [u8; 64] {
     let r = Scalar::from_bytes_mod_order_wide(&sha512_wide(&[nonce, msg]));
-    let big_r = (&r * &ED25519_BASEPOINT_TABLE).compress().to_bytes();
+    let big_r = EdwardsPoint::mul_base(&r).compress().to_bytes();
     let k = Scalar::from_bytes_mod_order_wide(&sha512_wide(&[&big_r, a_pub, msg]));
     let s = r + k * a;
     let mut sig = [0u8; 64];
@@ -67,19 +67,21 @@ fn raw_sign(a: &Scalar, nonce: &[u8; 32], a_pub: &[u8; 32], msg: &[u8]) -> [u8; 
 
 /// Standard ed25519 verification: check S·B == R + k·A.
 fn verify(a_point: &EdwardsPoint, a_pub: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
-    let big_r =
-        match curve25519_dalek::edwards::CompressedEdwardsY::from_slice(&sig[..32]).decompress() {
+    let big_r = match curve25519_dalek::edwards::CompressedEdwardsY::from_slice(&sig[..32]) {
+        Ok(c) => match c.decompress() {
             Some(p) => p,
             None => return false,
-        };
+        },
+        Err(_) => return false,
+    };
     let mut s_bytes = [0u8; 32];
     s_bytes.copy_from_slice(&sig[32..]);
-    let s = match Scalar::from_canonical_bytes(s_bytes) {
+    let s = match Option::<Scalar>::from(Scalar::from_canonical_bytes(s_bytes)) {
         Some(s) => s,
         None => return false,
     };
     let k = Scalar::from_bytes_mod_order_wide(&sha512_wide(&[&sig[..32], a_pub, msg]));
-    (&s * &ED25519_BASEPOINT_TABLE) == (big_r + &k * a_point)
+    EdwardsPoint::mul_base(&s) == (big_r + k * a_point)
 }
 
 fn main() {
@@ -93,7 +95,7 @@ fn main() {
     rng.fill_bytes(&mut nonce);
 
     // A = a·B computed once; thereafter we only add B (the incremental hot path).
-    let mut point = &a * &ED25519_BASEPOINT_TABLE;
+    let mut point = EdwardsPoint::mul_base(&a);
     let basepoint = ED25519_BASEPOINT_POINT;
 
     let msg = b"tor-v3-vanity incremental oracle";
@@ -108,10 +110,16 @@ fn main() {
         // raw scalar-mult of (a+k). With Tor's raw-scalar semantics these MUST be
         // equal — this is the core invariant the GPU walk depends on.
         let pub_from_walk = point.compress().to_bytes();
-        let pub_from_scalar = (&scalar_k * &ED25519_BASEPOINT_TABLE).compress().to_bytes();
+        let pub_from_scalar = EdwardsPoint::mul_base(&scalar_k).compress().to_bytes();
         assert_eq!(
             pub_from_walk, pub_from_scalar,
             "step {k}: A+{k}·B != (a+{k})·B — incremental enumeration is WRONG"
+        );
+        // Table path must match mul_base (CPU mirror of the GPU fixed-base kernel).
+        let pub_from_table = (&scalar_k * ED25519_BASEPOINT_TABLE).compress().to_bytes();
+        assert_eq!(
+            pub_from_scalar, pub_from_table,
+            "step {k}: mul_base != basepoint table"
         );
 
         // The stored raw scalar must produce a key that signs & verifies (this is
@@ -136,9 +144,9 @@ fn main() {
 
             let mut reloaded = [0u8; 32];
             reloaded.copy_from_slice(&file[32..64]);
-            let scalar_reloaded =
-                Scalar::from_canonical_bytes(reloaded).expect("stored scalar is canonical");
-            let pub_reloaded = (&scalar_reloaded * &ED25519_BASEPOINT_TABLE)
+            let scalar_reloaded = Option::<Scalar>::from(Scalar::from_canonical_bytes(reloaded))
+                .expect("stored scalar is canonical");
+            let pub_reloaded = EdwardsPoint::mul_base(&scalar_reloaded)
                 .compress()
                 .to_bytes();
             assert_eq!(
