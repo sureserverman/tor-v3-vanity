@@ -131,11 +131,7 @@ impl BytePrefixOwned {
             .0
             .iter()
             .take(stored)
-            .map(|c| {
-                let mut a = [0u8; 32];
-                a.copy_from_slice(c);
-                a
-            })
+            .copied()
             .collect();
         Ok((results, claimed))
     }
