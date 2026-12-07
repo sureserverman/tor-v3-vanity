@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A/B: NVPTX baseline dump vs cuda-oxide spike dump for the fixed seed.
 # Requires a GPU, nightly+NVPTX toolchain, and cargo-oxide + Rust 1.99.1
-# (cuda-oxide/v0.4.0). Also builds oxide PTX and runs the .local spill check.
+# (cuda-oxide/v0.5.0). Also builds oxide PTX and runs the .local spill check.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

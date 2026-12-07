@@ -1,7 +1,7 @@
 # cuda-oxide backend spike
 
-Isolated, feature-flagged evaluation of NVIDIA **cuda-oxide v0.4.0**
-([release](https://github.com/NVIDIA/cuda-rust/releases/tag/cuda-oxide%2Fv0.4.0))
+Isolated, feature-flagged evaluation of NVIDIA **cuda-oxide v0.5.0**
+([release](https://github.com/NVIDIA/cuda-rust/releases/tag/cuda-oxide%2Fv0.5.0))
 as an alternate compiler for this repo's incremental GPU search kernel.
 
 ## Layout
@@ -30,7 +30,7 @@ cargo +nightly run --release --example gpu_selftest
 rustup toolchain install 1.99.1
 rustup component add rust-src rustc-dev llvm-tools clippy rustfmt --toolchain 1.99.1
 cargo +1.99.1 install --git https://github.com/NVIDIA/cuda-rust.git \
-  --tag cuda-oxide/v0.4.0 cargo-oxide
+  --tag cuda-oxide/v0.5.0 cargo-oxide
 # CUDA Toolkit 13+, Clang 21+, driver R580+ for runs
 
 cd rust/oxide_spike
@@ -42,13 +42,13 @@ cargo oxide run -- dump
 cargo oxide run -- bench
 ```
 
-Pinned at tag `cuda-oxide/v0.4.0`: `cuda-device` / `cuda-host` 0.4.0, `cuda-core` 0.5.0.
-See `rust/oxide_spike/README.md` for full requirements and v0.4.0 caveat notes
-(#1815, #1752, #1704, #1822).
+Pinned at tag `cuda-oxide/v0.5.0`: `cuda-device` / `cuda-host` / `cuda-core` 0.5.0.
+See `rust/oxide_spike/README.md` for requirements and caveat notes.
 
 ### PTX `.local` result (`cargo oxide build --arch sm_75`)
 
-Measured on the spike kernel after the v0.4.0 bump:
+Measured after the v0.5.0 pin bump (`./scripts/check-ptx-local.sh` on
+`oxide_spike.ptx`):
 
 | Pattern | Lines / occurrences |
 |---------|---------------------|
@@ -56,9 +56,17 @@ Measured on the spike kernel after the v0.4.0 bump:
 | `ld.local` | 49 / 49 |
 | `st.local` | 628 / 628 |
 
-Total traffic hits: **678**. The 4 KiB local depot matches the windowed `ys`/`zs`/`scratch`
-Fe arrays (`WINDOW=32`). Treat unexpected growth after kernel edits as a #1815-style
-regression; `./scripts/check-ptx-local.sh` warns (or fails with `PTX_LOCAL_STRICT=1`).
+Total traffic hits: **678** — same shape as on v0.4.0. v0.5.0's
+[#1841](https://github.com/NVIDIA/cuda-rust/issues/1841) closed
+[#1815](https://github.com/NVIDIA/cuda-rust/issues/1815) for *small* register
+arrays that failed to unroll; this kernel's `WINDOW=32` Fe buffers
+(`ys`/`zs`/`scratch`, ~3.75 KiB) are intentional working memory and still live
+in `.local`. Watch for unexpected *growth* after hot-loop edits
+(`PTX_LOCAL_STRICT=1` to fail the check).
+
+Avoid `#[repr(packed)]` on kernel structs while [#1888](https://github.com/NVIDIA/cuda-rust/issues/1888),
+[#1902](https://github.com/NVIDIA/cuda-rust/issues/1902), and
+[#1903](https://github.com/NVIDIA/cuda-rust/issues/1903) remain open.
 
 ## A/B correctness + throughput
 

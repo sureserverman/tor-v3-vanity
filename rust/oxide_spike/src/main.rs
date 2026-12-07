@@ -1,4 +1,4 @@
-//! cuda-oxide v0.4.0 spike of tor-v3-vanity's incremental (mkp224o-style) search kernel.
+//! cuda-oxide v0.5.0 spike of tor-v3-vanity's incremental (mkp224o-style) search kernel.
 //!
 //! Isolated from the default NVPTX/`rustacuda` path. Build and run with:
 //!
@@ -15,9 +15,10 @@
 //! Compare `dump` output against the parent crate's feature-gated baseline:
 //! `cargo +nightly run --release --example ab_nvptx_baseline --features cuda-oxide`
 //!
-//! Device-code caveats avoided for v0.4.0: no `mem::zeroed` / `MaybeUninit::zeroed`
-//! / slice `fill` (#1752), no `libm::sqrt` (#1704), no `black_box` (#1822).
-//! Window Fe arrays use explicit `[0; N]` init; see #1815 re: `.local` spills.
+//! Device-code caveats avoided: no `mem::zeroed` / `MaybeUninit::zeroed` /
+//! slice `fill` (#1752), no `libm::sqrt` (#1704), no `black_box` (#1822), and no
+//! `#[repr(packed)]` on kernel structs (#1888/#1902/#1903). Window Fe arrays use
+//! explicit `[0; N]` init. v0.5.0 #1841 closes #1815 (small-array loop unroll).
 
 use std::env;
 use std::time::Instant;
