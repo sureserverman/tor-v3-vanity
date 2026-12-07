@@ -53,8 +53,9 @@ fn main() {
     let mut nonce = [0u8; 32];
     nonce.copy_from_slice(&bytes[64..96]);
 
-    let scalar = Scalar::from_canonical_bytes(scalar_bytes).expect("stored scalar is canonical");
-    let a_point: EdwardsPoint = &scalar * &ED25519_BASEPOINT_TABLE;
+    let scalar = Option::<Scalar>::from(Scalar::from_canonical_bytes(scalar_bytes))
+        .expect("stored scalar is canonical");
+    let a_point: EdwardsPoint = EdwardsPoint::mul_base(&scalar);
     let a_pub = a_point.compress().to_bytes();
     let onion = pubkey_to_onion(&a_pub);
 
@@ -69,13 +70,21 @@ fn main() {
     // Raw RFC8032 sign + verify (un-clamped, as Tor/donna does).
     let msg = b"validate";
     let r = Scalar::from_bytes_mod_order_wide(&sha512_wide(&[&nonce, msg]));
-    let big_r = (&r * &ED25519_BASEPOINT_TABLE).compress().to_bytes();
+    let big_r = EdwardsPoint::mul_base(&r).compress().to_bytes();
     let k = Scalar::from_bytes_mod_order_wide(&sha512_wide(&[&big_r, &a_pub, msg]));
     let s = r + k * scalar;
 
-    let big_r_pt = CompressedEdwardsY::from_slice(&big_r).decompress().unwrap();
-    let ok = (&s * &ED25519_BASEPOINT_TABLE) == big_r_pt + &k * a_point;
+    let big_r_pt = CompressedEdwardsY::from_slice(&big_r)
+        .expect("R length")
+        .decompress()
+        .expect("R decompress");
+    let ok = EdwardsPoint::mul_base(&s) == big_r_pt + k * a_point;
     assert!(ok, "signature failed to verify");
+    assert_eq!(
+        a_point.compress().to_bytes(),
+        ((&scalar) * ED25519_BASEPOINT_TABLE).compress().to_bytes(),
+        "mul_base and basepoint table disagree"
+    );
 
     println!("VALID ✔");
     println!("  address  : {onion}");

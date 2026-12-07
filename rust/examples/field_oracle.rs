@@ -339,10 +339,17 @@ fn main() {
 
     let mine = scalar_mul(&basepoint(), &a_bytes);
     let mine_c = compress(&mine);
-    let theirs_c = (&a * &ED25519_BASEPOINT_TABLE).compress().to_bytes();
+    let theirs_c = ((&a) * ED25519_BASEPOINT_TABLE).compress().to_bytes();
     assert_eq!(
         mine_c, theirs_c,
         "a·B disagrees with curve25519-dalek — field/point/B-constant bug"
+    );
+    assert_eq!(
+        theirs_c,
+        curve25519_dalek::EdwardsPoint::mul_base(&a)
+            .compress()
+            .to_bytes(),
+        "basepoint table disagrees with EdwardsPoint::mul_base"
     );
 
     // 3) Incremental walk: A + k·B must equal (a+k)·B for every step.
@@ -351,7 +358,9 @@ fn main() {
     let mut point = mine;
     for k in 0..STEPS {
         let scalar_k = a + Scalar::from(k);
-        let expected = (&scalar_k * &ED25519_BASEPOINT_TABLE).compress().to_bytes();
+        let expected = ((&scalar_k) * ED25519_BASEPOINT_TABLE)
+            .compress()
+            .to_bytes();
         assert_eq!(
             compress(&point),
             expected,

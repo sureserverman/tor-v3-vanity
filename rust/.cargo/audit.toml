@@ -1,9 +1,3 @@
-# Aligns with rust/deny.toml [advisories.ignore], plus the unsound rand 0.7.3
-# warning that cargo-deny does not elevate (direct rand 0.8 is already patched).
+# Aligns with rust/deny.toml [advisories.ignore].
 [advisories]
-ignore = [
-    "RUSTSEC-2024-0344",
-    "RUSTSEC-2026-0620",
-    "RUSTSEC-2022-0093",
-    "RUSTSEC-2026-0097",
-]
+ignore = []

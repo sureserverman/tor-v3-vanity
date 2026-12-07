@@ -68,7 +68,7 @@ fn main() {
         gpu_pub.copy_from_slice(&ring[..32]);
 
         let scalar = Scalar::from_bytes_mod_order(s) + Scalar::from(walk);
-        let want = (&scalar * &ED25519_BASEPOINT_TABLE).compress().to_bytes();
+        let want = ((&scalar) * ED25519_BASEPOINT_TABLE).compress().to_bytes();
 
         if gpu_pub == want {
             println!("trial {trial}: walk={walk} PASS");

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::Parser;
+use sha2::{Digest as _, Sha512};
 use sha3::{Digest, Sha3_256};
 use tor_v3_vanity_core as core;
 
@@ -23,6 +24,37 @@ pub fn pubkey_to_onion(pubkey: &[u8; 32]) -> String {
         "{}.onion",
         base32::encode(base32::Alphabet::RFC4648 { padding: false }, &onion).to_lowercase()
     )
+}
+
+/// Expand a 32-byte seed the RFC8032 / Tor way: SHA-512, then clamp the low half.
+///
+/// Byte-identical to ed25519-dalek 1.x `ExpandedSecretKey::to_bytes()`, which is
+/// what the Seed kernel path writes into `hs_ed25519_secret_key`.
+pub fn expand_ed25519_seed(seed: &[u8; 32]) -> [u8; 64] {
+    let mut expanded = [0u8; 64];
+    expanded.copy_from_slice(Sha512::digest(seed).as_slice());
+    expanded[0] &= 248;
+    expanded[31] &= 63;
+    expanded[31] |= 64;
+    expanded
+}
+
+/// Seed-mode host derivation: clamped ed25519 public key → .onion, plus the
+/// 64-byte expanded secret Tor stores on disk.
+pub fn seed_to_onion_and_secret(seed: &[u8; 32]) -> (String, [u8; 64]) {
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(seed);
+    let onion = pubkey_to_onion(signing_key.verifying_key().as_bytes());
+    (onion, expand_ed25519_seed(seed))
+}
+
+/// Incremental-mode host derivation: reduce `raw` mod L, then compute scalar·B
+/// without clamping (Tor/donna semantics).
+pub fn raw_scalar_to_onion(raw: [u8; 32]) -> (String, [u8; 32]) {
+    let scalar = curve25519_dalek::Scalar::from_bytes_mod_order(raw);
+    let pubkey = curve25519_dalek::EdwardsPoint::mul_base(&scalar)
+        .compress()
+        .to_bytes();
+    (pubkey_to_onion(&pubkey), scalar.to_bytes())
 }
 
 /// Longest prefix the GPU can constrain: the public key is 32 bytes = 256 bits,
@@ -560,26 +592,21 @@ fn main() {
         // (Incremental).
         let (onion, mut body): (String, Vec<u8>) = match algo {
             Algo::Seed => {
-                let esk: ed25519_dalek::ExpandedSecretKey =
-                    (&ed25519_dalek::SecretKey::from_bytes(&out).unwrap()).into();
-                let pk: ed25519_dalek::PublicKey = (&esk).into();
-                (pubkey_to_onion(pk.as_bytes()), esk.to_bytes().to_vec())
+                let (onion, secret) = seed_to_onion_and_secret(&out);
+                (onion, secret.to_vec())
             }
             Algo::Incremental => {
                 // GPU returned the raw scalar (possibly >= L); reduce mod L and derive
                 // scalar·B directly (Tor uses it un-clamped). File = scalar || nonce.
                 use rand::RngCore;
-                let scalar = curve25519_dalek::scalar::Scalar::from_bytes_mod_order(out);
-                let pubkey = (&scalar * &curve25519_dalek::constants::ED25519_BASEPOINT_TABLE)
-                    .compress()
-                    .to_bytes();
+                let (onion, canonical) = raw_scalar_to_onion(out);
                 let mut nonce = [0u8; 32];
                 assert_crypto_rng(rand::thread_rng()).fill_bytes(&mut nonce);
                 let mut body = Vec::with_capacity(64);
-                body.extend_from_slice(scalar.as_bytes());
+                body.extend_from_slice(&canonical);
                 body.extend_from_slice(&nonce);
                 wipe(&mut nonce);
-                (pubkey_to_onion(&pubkey), body)
+                (onion, body)
             }
         };
 
@@ -706,7 +733,7 @@ fn main() {
     if algo == Algo::Incremental {
         println!(
             "\nNote: these keys store an un-clamped scalar, which is what Tor uses. Tools that\n\
-             re-derive the address by clamping (ed25519-dalek's ExpandedSecretKey among them)\n\
+             re-derive the address by clamping (ed25519-dalek's SigningKey expansion among them)\n\
              will compute a different address from the same file — that is the tool being\n\
              wrong, not the key. Check any key with:\n\
              \x20   cargo run --release --example validate_key -- <keyfile>"
@@ -1002,5 +1029,131 @@ fn trunc(s: &str, n: usize) -> String {
         s.to_string()
     } else {
         format!("{}…", &s[..n - 1])
+    }
+}
+
+#[cfg(test)]
+mod known_vector_tests {
+    use super::*;
+
+    fn hex_to_32(hex: &str) -> [u8; 32] {
+        let bytes = hex::decode_owned(hex);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&bytes);
+        out
+    }
+
+    fn hex_to_64(hex: &str) -> [u8; 64] {
+        let bytes = hex::decode_owned(hex);
+        let mut out = [0u8; 64];
+        out.copy_from_slice(&bytes);
+        out
+    }
+
+    /// Tiny hex decoder so tests need no extra crate.
+    mod hex {
+        pub fn decode_owned(hex: &str) -> Vec<u8> {
+            assert!(hex.len() % 2 == 0, "odd hex length");
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+                .collect()
+        }
+    }
+
+    /// Fixed vectors captured on ed25519-dalek 1.0.0-pre.4 / curve25519-dalek 2.1.0
+    /// before the dalek 3 / 5.1 migration. Onion addresses (and Seed expanded
+    /// secrets) must stay identical for the same seed/scalar.
+    #[test]
+    fn seed_mode_known_vectors() {
+        let cases = [
+            (
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "5046adc1dba838867b2bbbfdd0c3423e58b57970b5267a90f57960924a87f1560a6a85eaa642dac835424b5d7c8d637c00408c7a73da672b7f498521420b6dd3",
+                "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+                "hnvcppgow2sc2yvdvdicu3ynonsteflxdxrehjr2ybekdc2z3iu63yid.onion",
+            ),
+            (
+                "0101010101010101010101010101010101010101010101010101010101010101",
+                "58e86efb75fa4e2c410f46e16de9f6acae1a1703528651b69bc176c088bef36eb17a2a2cf3d4a41a8e4e18cc45c8656d558eceddb0adb46bfa088a5f53bed252",
+                "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+                "rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7toseadnapn5optfad.onion",
+            ),
+            (
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "3894eea49c580aef816935762be049559d6d1440dede12e6a125f1841fff8e6fa9d71862a3e5746b571be3d187b0041046f52ebd850c7cbd5fde8ee38473b649",
+                "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+                "aoqqpp7tzyil4hlq3umoos6atft6jvrqtosq2xy53sdgiesvgg4bqead.onion",
+            ),
+        ];
+        for (seed_hex, esk_hex, pk_hex, onion) in cases {
+            let seed = hex_to_32(seed_hex);
+            let (got_onion, got_esk) = seed_to_onion_and_secret(&seed);
+            assert_eq!(got_onion, onion, "seed {seed_hex}: onion mismatch");
+            assert_eq!(
+                got_esk,
+                hex_to_64(esk_hex),
+                "seed {seed_hex}: expanded secret mismatch"
+            );
+            let pk = ed25519_dalek::SigningKey::from_bytes(&seed)
+                .verifying_key()
+                .to_bytes();
+            assert_eq!(pk, hex_to_32(pk_hex), "seed {seed_hex}: pubkey mismatch");
+            assert_eq!(pubkey_to_onion(&pk), onion);
+        }
+    }
+
+    #[test]
+    fn incremental_mode_known_vectors() {
+        let cases = [
+            (
+                "0700000000000000000000000000000000000000000000000000000000000000",
+                "0700000000000000000000000000000000000000000000000000000000000000",
+                "b862409fb5c4c4123df2abf7462b88f041ad36dd6864ce872fd5472be363c5b1",
+                "xbrebh5vytcbeppsvp3umk4i6ba22nw5nbsm5bzp2vdsxy3dywyzxwad.onion",
+            ),
+            (
+                "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+                "fa46955fc81d3ebb584bb60909ae125d727a81888f969da4abb2b9c0c7ced50c",
+                "048e80cdc55be1c0d18adda549154b6e7475c1056db51a119484cc73b12af904",
+                "ashibtoflpq4bumk3wsusfklnz2hlqifnw2ruemuqtghhmjk7ecf5jad.onion",
+            ),
+            (
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "1c95988d7431ecd670cf7d73f45befc6feffffffffffffffffffffffffffff0f",
+                "db27fe4b7a4beb8c1b8c38a21e943a852304c9bb3035a5f36626b51162a68f9c",
+                "3mt74s32jpvyyg4mhcrb5fb2qurqjsn3ga22l43ge22rcyvgr6ogk2qd.onion",
+            ),
+        ];
+        for (raw_hex, canon_hex, pk_hex, onion) in cases {
+            let raw = hex_to_32(raw_hex);
+            let (got_onion, got_canon) = raw_scalar_to_onion(raw);
+            assert_eq!(got_onion, onion, "raw {raw_hex}: onion mismatch");
+            assert_eq!(
+                got_canon,
+                hex_to_32(canon_hex),
+                "raw {raw_hex}: canonical scalar mismatch"
+            );
+            let pubkey = curve25519_dalek::EdwardsPoint::mul_base(
+                &curve25519_dalek::Scalar::from_bytes_mod_order(raw),
+            )
+            .compress()
+            .to_bytes();
+            assert_eq!(pubkey, hex_to_32(pk_hex), "raw {raw_hex}: pubkey mismatch");
+            // CPU mirror of the GPU fixed-base path must agree with mul_base.
+            let via_table = (&curve25519_dalek::Scalar::from_bytes_mod_order(raw)
+                * curve25519_dalek::constants::ED25519_BASEPOINT_TABLE)
+                .compress()
+                .to_bytes();
+            assert_eq!(
+                via_table, pubkey,
+                "raw {raw_hex}: table vs mul_base mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_prefix_lowercases() {
+        assert_eq!(normalize_prefix("AbC2").unwrap(), "abc2");
     }
 }
