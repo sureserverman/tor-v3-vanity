@@ -32,7 +32,7 @@ crossbeam-channel = "0.5"
 # a major dalek stack bump (ed25519-dalek ≥2, curve25519-dalek ≥5.1) — deferred
 # as a product decision; see the advisory-fix PR notes.
 curve25519-dalek = "2"
-ed25519-dalek = "1.0.0-pre.4"
+ed25519-dalek = "2.0.0"
 # Floor at 0.8.6 for RUSTSEC-2026-0097 (unsound). rand 0.7.3 remains via
 # ed25519-dalek 1.0.0-pre.4 until that crate is upgraded.
 rand = "0.8.6"
